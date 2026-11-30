@@ -205,6 +205,8 @@ app.post('/api/auth/login', async (req, res) => {
 
 
 const { verifyToken, verifyAdmin } = require('./middleware/auth');
+app.use('/api/admin', require('./routes/adminProducts'));
+app.use('/api/categories', require('./routes/categories'));
 
 app.get('/api/profile', verifyToken, async (req, res) => {
     try {
@@ -569,6 +571,160 @@ app.get('/api/orders/my-orders', verifyToken, async (req, res) => {
         });
     }
 });
+
+
+// Créer une nouvelle commande
+app.post('/api/orders', verifyToken, async (req, res) => {
+    let connection;
+
+    try {
+        const userId = req.user.id;
+        const {
+            items,
+            delivery_address,
+            payment_method,
+            shipping_fee
+        } = req.body;
+
+        // Vérification des données
+        if (
+            !Array.isArray(items) ||
+            items.length === 0 ||
+            !delivery_address ||
+            !['CASH_ON_DELIVERY', 'SIMULATED'].includes(payment_method)
+        ) {
+            return res.status(400).json({
+                message: 'Données de commande invalides'
+            });
+        }
+
+        const deliveryFee = Number(shipping_fee);
+
+        if (![0, 12].includes(deliveryFee)) {
+            return res.status(400).json({
+                message: 'Frais de livraison invalides'
+            });
+        }
+
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+
+        let subtotal = 0;
+        const orderItems = [];
+
+        // Vérifier les produits et le stock
+        for (const item of items) {
+            const productId = Number(item.product_id);
+            const quantity = Number(item.quantity);
+
+            if (
+                !Number.isInteger(productId) ||
+                !Number.isInteger(quantity) ||
+                quantity <= 0
+            ) {
+                throw new Error('Article invalide');
+            }
+
+            const [products] = await connection.query(
+                `SELECT id, name, price, stock
+                 FROM products
+                 WHERE id = ? AND is_active = 1
+                 FOR UPDATE`,
+                [productId]
+            );
+
+            if (products.length === 0) {
+                throw new Error('Produit introuvable');
+            }
+
+            const product = products[0];
+
+            if (product.stock < quantity) {
+                throw new Error(
+                    `Stock insuffisant pour ${product.name}`
+                );
+            }
+
+            const price = Number(product.price);
+
+            subtotal += price * quantity;
+
+            orderItems.push({
+                product_id: product.id,
+                product_name: product.name,
+                quantity: quantity,
+                unit_price: price
+            });
+        }
+
+        const totalAmount = subtotal + deliveryFee;
+
+        // Enregistrer la commande
+        const [orderResult] = await connection.query(
+            `INSERT INTO orders
+             (total_amount, status, delivery_address,
+              payment_method, user_id)
+             VALUES (?, 'PENDING', ?, ?, ?)`,
+            [
+                totalAmount,
+                delivery_address.trim(),
+                payment_method,
+                userId
+            ]
+        );
+
+        const orderId = orderResult.insertId;
+
+        // Enregistrer les articles et mettre à jour le stock
+        for (const item of orderItems) {
+            await connection.query(
+                `INSERT INTO order_items
+                 (order_id, product_id, product_name,
+                  quantity, unit_price)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [
+                    orderId,
+                    item.product_id,
+                    item.product_name,
+                    item.quantity,
+                    item.unit_price
+                ]
+            );
+
+            await connection.query(
+                `UPDATE products
+                 SET stock = stock - ?
+                 WHERE id = ?`,
+                [item.quantity, item.product_id]
+            );
+        }
+
+        await connection.commit();
+
+        res.status(201).json({
+            message: 'Commande créée avec succès',
+            orderId: orderId,
+            total_amount: totalAmount
+        });
+
+    } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
+
+        console.error('Erreur création commande :', error);
+
+        res.status(400).json({
+            message: error.message || 'Erreur lors de la création de la commande'
+        });
+
+    } finally {
+        if (connection) {
+            connection.release();
+        }
+    }
+});
+
 
 
 
