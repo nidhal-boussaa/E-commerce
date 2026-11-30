@@ -13,7 +13,8 @@ const db = mysql.createPool({
 
     ...(isCloud && {
         ssl: {
-            minVersion: 'TLSv1.2'
+            minVersion: 'TLSv1.2',
+            rejectUnauthorized: true
         }
     }),
 
