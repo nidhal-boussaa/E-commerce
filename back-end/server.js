@@ -196,7 +196,12 @@ app.post('/api/auth/login', async (req, res) => {
         });
 
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        console.error("ERREUR LOGIN :", error);
+
+    res.status(500).json({
+        message: "Erreur serveur lors de la connexion",
+        error: error.message
+    });
     }
 });
 
